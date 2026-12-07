@@ -95,7 +95,8 @@ public static class Updater
             string url = $"{baseUrl}/releases/download/{tag}/MacShell.exe";
 
             SetStatus($"Downloading MacShell {tag.TrimStart('v')}…");
-            string exe = Environment.ProcessPath;
+            string exe = PickTarget(Environment.ProcessPath);
+            bool moves = exe != Environment.ProcessPath;
             string tmp = exe + ".new";
             long size;
             try
@@ -117,9 +118,11 @@ public static class Updater
             string notes = await ReleaseNotes(tag);
 
             // swap: the running exe can be renamed but not overwritten
-            File.Move(exe, exe + ".old", true);
+            if (File.Exists(exe)) File.Move(exe, exe + ".old", true);
             try { File.Move(tmp, exe); }
-            catch { File.Move(exe + ".old", exe, true); throw; }
+            catch { if (File.Exists(exe + ".old")) File.Move(exe + ".old", exe, true); throw; }
+            if (moves) { LoginItem.MoveTo(exe); App.Log("updater: this folder can't be written to; MacShell moved to " + exe); }
+            _next = exe;
             Staged = tag.TrimStart('v');
             SetStatus($"MacShell {Staged} is installed — restart MacShell to use it.");
             _notes = notes;
@@ -127,13 +130,32 @@ public static class Updater
         }
         catch (Exception ex)
         {
-            SetStatus("Couldn’t check for updates (no internet?).");
+            App.Log("updater: " + ex);
+            SetStatus(Staged != null ? $"MacShell {Staged} is installed — restart MacShell to use it." : "Couldn’t check for updates (no internet?).");
             if (userInitiated) ShellHost.ShowAlert("Couldn’t check for updates", ex.Message);
         }
         finally { _busy = false; }
     }
 
-    static string _notes = "";
+    static string _notes = "", _next;
+
+    /// <summary>The running exe, or (when Windows won't let MacShell write to its folder) a copy in the user's own programs folder.</summary>
+    internal static string PickTarget(string exe, string home = null)
+    {
+        try
+        {
+            string probe = exe + ".test";
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return exe;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            string dir = Path.Combine(home ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "MacShell");
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "MacShell.exe");
+        }
+    }
 
     static Version Normalize(Version v) => new(v.Major, v.Minor, Math.Max(0, v.Build));
 
@@ -158,7 +180,7 @@ public static class Updater
     /// <summary>Starts the new exe (it waits for this process to exit) and quits.</summary>
     public static void Restart()
     {
-        try { Process.Start(new ProcessStartInfo(Environment.ProcessPath, $"--wait-for {Environment.ProcessId}") { UseShellExecute = false }); }
+        try { Process.Start(new ProcessStartInfo(_next ?? Environment.ProcessPath, $"--wait-for {Environment.ProcessId}") { UseShellExecute = false }); }
         catch { return; }
         ShellHost.Quit();
     }

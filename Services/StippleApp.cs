@@ -318,6 +318,12 @@ public static class StippleApp
         Case("program-files", _ => { PutOldStipple(Machine); PutOldStipple(Standalone); },
             () => !File.Exists(Ours) && File.Exists(Machine) && !File.Exists(Standalone));
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\MacShellTest", false);
+        string mine = Path.Combine(dir, "MacShell.exe"), locked = Path.Combine(Environment.SystemDirectory, "MacShell.exe");
+        bool target = Updater.PickTarget(mine, dir) == mine && Updater.PickTarget(locked, dir) == Path.Combine(dir, "Programs", "MacShell", "MacShell.exe");
+        log.AppendLine($"{(target ? "ok  " : "FAIL")} update target: own folder, or the user's programs folder when that is locked");
+        string offThread = "works";
+        Task.Run(() => { try { _ = new MacShell.Apps.MacAlert("t", "m", new[] { "OK" }); } catch (Exception ex) { offThread = ex.Message; } }).Wait();
+        log.AppendLine("     a message window made on a background thread: " + offThread);
         log.AppendLine($"bundled Stipple {Bundled}; both copies inside: {Resource("Stipple.exe").Length} and {Resource("StippleAbove.exe").Length} bytes");
         File.WriteAllText(Path.Combine(dir, "admin-script.ps1"), ElevatedScript(@"C:/Users/O'Neil/StippleAbove.exe", "ABC"));
         File.WriteAllText(Path.Combine(dir, "stipple.txt"), log.ToString());

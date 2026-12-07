@@ -18,7 +18,15 @@ public static class LoginItem
     /// <summary>Cached so it can be read instantly while Windows is shutting down.</summary>
     public static bool Enabled { get; private set; }
 
-    static string ExePath => Environment.ProcessPath;
+    static string _moved;
+    static string ExePath => _moved ?? Environment.ProcessPath;
+
+    /// <summary>MacShell's new version went to another folder: if it opens at login, open that one.</summary>
+    public static void MoveTo(string exe)
+    {
+        _moved = exe;
+        if (Enabled) Set(true);
+    }
 
     /// <summary>On startup: move an old Run-key entry to the task, and repoint the task if its exe is gone.</summary>
     public static void Initialize()

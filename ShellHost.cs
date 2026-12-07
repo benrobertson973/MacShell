@@ -765,8 +765,10 @@ public static class ShellHost
         w.SelectPathWhenLoaded(path);
     }
 
+    /// <summary>Shows a message and waits for the answer. Any thread may ask (windows only work on the UI thread).</summary>
     public static string Alert(string title, string message, params string[] buttons)
     {
+        if (!UI.CheckAccess()) return UI.Invoke(() => Alert(title, message, buttons));
         var a = new MacAlert(title, message, buttons.Length == 0 ? new[] { "OK" } : buttons);
         a.ShowDialog();
         return a.Result;
