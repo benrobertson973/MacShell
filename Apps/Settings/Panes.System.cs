@@ -334,7 +334,7 @@ public partial class SettingsWindow
         if (Updater.Staged != null) Group(Row("An update is ready", Btn("Restart MacShell", Updater.Restart, true), "It takes a few seconds; your apps keep running."));
         if (StippleApp.InstalledVersion is { } stipple)
             Group(IconRow(Tile("display", "#4A4A4A", "#111111"), $"Stipple {stipple}",
-                StippleApp.NeedsPermission ? Btn("Update…", () => _ = StippleApp.AskAndUpdateMachineCopy(), true) : Btn("Open", StippleApp.Open),
+                StippleApp.NeedsPermission ? Btn("Update…", () => _ = StippleApp.UpdateMachineCopyAsync(byHand: true), true) : Btn("Open", StippleApp.Open),
                 StippleApp.NeedsPermission ? $"Version {StippleApp.Bundled} came with MacShell; Windows asks for permission" : "Your screen in 8 pure colours. Updated together with MacShell.", 32));
         Group(IconRow(Tile("windows", "#3D9BFF", "#0A6CFF"), "Windows Update", WinLink("Windows Update", "ms-settings:windowsupdate"), "Updates for Windows, drivers and Microsoft apps", 32));
     }

@@ -68,7 +68,7 @@ public static class StippleApp
             try
             {
                 await Task.Run(Sync);
-                if (NeedsPermission && Declined() != Bundled.ToString()) await AskAndUpdateMachineCopy();
+                if (NeedsPermission && Declined() != Bundled.ToString()) await UpdateMachineCopyAsync(byHand: false);
             }
             catch (Exception ex) { App.Log("Stipple: " + ex); }
         };
@@ -136,17 +136,22 @@ public static class StippleApp
 
     // ------------------------------------------------------------ the Program Files copy
 
-    /// <summary>From Software Update, or once per new version at start.</summary>
-    public static async Task AskAndUpdateMachineCopy()
+    static bool _updating;
+
+    /// <summary>
+    /// At start, once per new version, without a question from MacShell (only Windows' own permission prompt);
+    /// or from Software Update.
+    /// </summary>
+    public static async Task UpdateMachineCopyAsync(bool byHand)
     {
-        if (!NeedsPermission) return;
-        if (ShellHost.Alert($"Stipple {Bundled} is ready", "Windows will ask for permission to replace the installed copy. Your screen shows its normal colours for a few seconds.", "Later", "Update Stipple") != "Update Stipple")
-        {
-            Decline();
-            return;
-        }
-        bool ok = await Task.Run(UpdateMachineCopy);
-        if (!ok) { Decline(); ShellHost.ShowAlert("Stipple wasn’t updated", "The copy you had still works. You can try again in System Settings › General › Software Update."); }
+        if (!NeedsPermission || _updating) return;
+        _updating = true;
+        bool ok;
+        try { ok = await Task.Run(UpdateMachineCopy); }
+        finally { _updating = false; }
+        if (ok) return;
+        Decline();
+        if (byHand) { ShellHost.ShowAlert("Stipple wasn’t updated", "The copy you had still works. You can try again in System Settings › General › Software Update."); }
     }
 
     static string Declined() { try { return File.ReadAllText(DeclinedFile).Trim(); } catch { return ""; } }
