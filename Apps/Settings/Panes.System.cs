@@ -332,7 +332,11 @@ public partial class SettingsWindow
         var status = string.IsNullOrEmpty(Updater.Status) ? "MacShell checks for updates every few minutes and installs them when it’s restarted." : Updater.Status;
         Group(IconRow(MacIcons.Finder, $"MacShell {Updater.VersionText}", Btn("Check Now", () => RunThenRebuild(() => Updater.CheckAsync(userInitiated: true).Wait(20000))), status, 32));
         if (Updater.Staged != null) Group(Row("An update is ready", Btn("Restart MacShell", Updater.Restart, true), "It takes a few seconds; your apps keep running."));
-        if (StippleApp.InstalledVersion is { } stipple)
+        if (!StippleApp.NeedsPermission && !StippleApp.UpToDate)
+            Group(IconRow(Tile("display", "#4A4A4A", "#111111"), StippleApp.InstalledVersion is { } before ? $"Stipple {before}" : "Stipple",
+                Btn("Update Now", () => RunThenRebuild(StippleApp.SyncNow), true),
+                $"Version {StippleApp.Bundled} came with MacShell. {(StippleApp.Problem == "" ? "It installs by itself in a moment." : "Last try: " + StippleApp.Problem)}", 32));
+        else if (StippleApp.InstalledVersion is { } stipple)
             Group(IconRow(Tile("display", "#4A4A4A", "#111111"), $"Stipple {stipple}",
                 StippleApp.NeedsPermission ? Btn("Update…", () => _ = StippleApp.UpdateMachineCopyAsync(byHand: true), true) : Btn("Open", StippleApp.Open),
                 StippleApp.NeedsPermission ? $"Version {StippleApp.Bundled} came with MacShell; Windows asks for permission" : "Your screen in 8 pure colours. Updated together with MacShell.", 32));

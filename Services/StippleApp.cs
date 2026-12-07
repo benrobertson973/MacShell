@@ -64,15 +64,29 @@ public static class StippleApp
         var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
         t.Tick += async (_, _) =>
         {
-            t.Stop();
+            // again every 10 minutes: an update that failed is retried, and an old copy started by hand is replaced
+            t.Interval = TimeSpan.FromMinutes(10);
             try
             {
-                await Task.Run(Sync);
+                await Task.Run(SyncNow);
                 if (NeedsPermission && Declined() != Bundled.ToString()) await UpdateMachineCopyAsync(byHand: false);
             }
             catch (Exception ex) { App.Log("Stipple: " + ex); }
         };
         t.Start();
+    }
+
+    static readonly object SyncLock = new();
+    /// <summary>What went wrong with the last update, or "" (shown in Software Update).</summary>
+    public static string Problem { get; private set; } = "";
+    /// <summary>Nothing left to replace.</summary>
+    public static bool UpToDate => Problem == "" && InstalledVersion is { } v && v >= Bundled;
+
+    public static void SyncNow()
+    {
+        lock (SyncLock)
+            try { Sync(); Problem = ""; }
+            catch (Exception ex) { Problem = ex.Message; App.Log("Stipple update: " + ex); }
     }
 
     /// <summary>Everything that needs no permission. Does nothing when all is in place.</summary>
@@ -91,16 +105,32 @@ public static class StippleApp
         if (current && old == null) return;
 
         Directory.CreateDirectory(OurDir);
-        string fresh = Ours + ".new";
-        File.WriteAllBytes(fresh, Resource("Stipple.exe"));
+        string fresh = Path.Combine(OurDir, "Stipple.update.exe");
+        App.Log($"Stipple: updating {(old ?? Ours)} ({VersionOf(old ?? Ours)}) to {Bundled}, running {running.Count}");
+        Patiently(() => File.WriteAllBytes(fresh, Resource("Stipple.exe")));
         bool start = running.Count > 0;
-        if (start) QuitRunning(fresh);
-        File.Move(fresh, Ours, true);
-        MakeShortcut(Ours);
-        PointStartupAt(Ours);
-        if (start && _testRoot == null) Launch(Ours, "--startup");
+        try
+        {
+            if (start) QuitRunning(fresh);
+            Patiently(() => File.Move(fresh, Ours, true));
+            MakeShortcut(Ours);
+            PointStartupAt(Ours);
+        }
+        finally
+        {
+            // whatever happened: if Stipple was on, it comes back on
+            if (start && _testRoot == null && RunningPaths().Count == 0) Launch(File.Exists(Ours) ? Ours : old, "--startup");
+        }
         RemoveStandalone(Ours);
         App.Log($"Stipple {Bundled} is in place{(old != null ? " (replaced the standalone copy)" : "")}");
+    }
+
+    /// <summary>Windows and antivirus hold on to an exe for a moment after it was written or closed.</summary>
+    static void Patiently(Action work)
+    {
+        for (int i = 1; ; i++)
+            try { work(); return; }
+            catch (Exception ex) when (i < 50 && ex is (IOException or UnauthorizedAccessException)) { Thread.Sleep(200); }
     }
 
     static void RemoveStandalone(string keep)
@@ -226,7 +256,6 @@ public static class StippleApp
         if (_testRoot == null)
             try
             {
-                // (the fresh copy's file name ends in .new, so it can't be started through the shell)
                 using var p = Process.Start(new ProcessStartInfo(withExe, "--quit") { UseShellExecute = false });
                 p.WaitForExit(5000);
             }
@@ -315,6 +344,18 @@ public static class StippleApp
             Process.Start(new ProcessStartInfo(Standalone, "-n 60 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false });
             Thread.Sleep(400);
         }, () => VersionOf(Ours) == Bundled && !File.Exists(Standalone) && RunningPaths().Count == 0);
+        Case("own-copy-running", _ =>
+        {
+            PutOldStipple(Ours);
+            Process.Start(new ProcessStartInfo(Ours, "-n 60 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false });
+            Thread.Sleep(400);
+        }, () => VersionOf(Ours) == Bundled && RunningPaths().Count == 0);
+        Case("own-copy-held-by-antivirus", _ =>
+        {
+            PutOldStipple(Ours);
+            var hold = new FileStream(Ours, FileMode.Open, FileAccess.Read, FileShare.Read);
+            Task.Delay(1500).ContinueWith(_ => hold.Dispose());
+        }, () => VersionOf(Ours) == Bundled);
         Case("program-files", _ => { PutOldStipple(Machine); PutOldStipple(Standalone); },
             () => !File.Exists(Ours) && File.Exists(Machine) && !File.Exists(Standalone));
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\MacShellTest", false);
