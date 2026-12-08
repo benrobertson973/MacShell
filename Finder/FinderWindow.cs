@@ -97,6 +97,9 @@ public partial class FinderWindow : MacWindow, IFinderHost
 
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _refreshTimer.Tick += (_, _) => { _refreshTimer.Stop(); Reload(true); };
+        Action<List<string>> done = _ => Dispatcher.BeginInvoke(() => { _refreshTimer.Stop(); _refreshTimer.Start(); });
+        FileOps.Done += done;
+        Closed += (_, _) => { FileOps.Done -= done; _refreshTimer.Stop(); };
         _searchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
         _searchTimer.Tick += (_, _) => { _searchTimer.Stop(); RunSearch(); };
 

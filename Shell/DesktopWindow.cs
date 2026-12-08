@@ -62,8 +62,13 @@ public class DesktopWindow : Window
     double _cellW, _cellH, _top;
     int _rows = 1;
 
-    static string UserDesktop => Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-    static string PublicDesktop => Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+    /// <summary>Test hook (--desktop-probe).</summary>
+    internal static string FolderForTest;
+    internal static bool NoWatchersForTest;
+    internal IEnumerable<string> ShownForTest => _presenters.Keys;
+
+    static string UserDesktop => FolderForTest ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+    static string PublicDesktop => FolderForTest ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
 
     public DesktopWindow(RECT bounds, bool primary)
     {
@@ -100,7 +105,8 @@ public class DesktopWindow : Window
         ApplyWallpaper();
         Wallpaper.Changed += ApplyWallpaper;
         Settings.Changed += OnSettingsChanged;
-        _refresh.Tick += (_, _) => { _refresh.Stop(); if (!_moving && !_oleFromDesktop) LoadItems(true); else _refresh.Start(); };
+        _refresh.Tick += (_, _) => { _refresh.Stop(); if (!Dragging) LoadItems(true); else _refresh.Start(); };
+        _check.Tick += (_, _) => CheckFolders();
 
         SourceInitialized += (_, _) =>
         {
@@ -120,11 +126,16 @@ public class DesktopWindow : Window
             if (!IsPrimary) return;
             _layoutSig = LayoutSignature();
             SetupWatchers();
+            FileOps.Done += OnFilesDone;
+            _check.Start();
             LoadItems(false);
         };
         Closed += (_, _) =>
         {
             foreach (var w in _watchers) w.Dispose();
+            FileOps.Done -= OnFilesDone;
+            _check.Stop();
+            _refresh.Stop();
             Wallpaper.Changed -= ApplyWallpaper;
             Settings.Changed -= OnSettingsChanged;
         };
@@ -172,10 +183,112 @@ public class DesktopWindow : Window
         Layout();
     }
 
+    /// <summary>--desktop-probe &lt;folder&gt;: an off-screen desktop of a test folder, without any word from Windows. Results in desktop-probe.txt.</summary>
+    public static void Probe(string dir)
+    {
+        string desk = Path.Combine(dir, "desk");
+        Directory.CreateDirectory(desk);
+        Settings.Load();
+        Settings.ReadOnly = true;
+        Finder.Sound.Muted = true;
+        Theme.Apply();
+        FolderForTest = desk;
+        string F(string n) => Path.Combine(desk, n);
+        foreach (var n in new[] { "MacShell trash test.txt", "stays.txt", "outside.txt", "stuck drag.txt" }) File.WriteAllText(F(n), "test");
+        ShellHost.TestScreen = (new RECT(-20000, 0, -18080, 1080), 1);
+        ShellHost.Remeasure();
+        var log = new System.Text.StringBuilder();
+        NoWatchersForTest = true;
+        var d = new DesktopWindow(new RECT(-20000, 0, -18080, 1080), true);
+        d.Show();
+        int Until(Func<bool> ok, int max)
+        {
+            var t = System.Diagnostics.Stopwatch.StartNew();
+            while (!ok() && t.ElapsedMilliseconds < max)
+            {
+                var f = new DispatcherFrame();
+                var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(20), DispatcherPriority.Background, (_, _) => f.Continue = false, d.Dispatcher);
+                Dispatcher.PushFrame(f);
+                timer.Stop();
+            }
+            return ok() ? (int)t.ElapsedMilliseconds : -1;
+        }
+        bool Shown(string n) => d._presenters.ContainsKey(F(n));
+        void Report(string what, int ms) => log.AppendLine($"{(ms >= 0 ? "ok  " : "FAIL")} {what}: {ms} ms");
+        Report("four files shown", Until(() => d._presenters.Count == 4, 3000));
+        FileOps.MoveToTrash(new[] { F("MacShell trash test.txt") });
+        Report("trashed file's icon goes", Until(() => !Shown("MacShell trash test.txt"), 5000));
+        d._oleFromDesktop = true;   // a drag Windows never finished
+        FileOps.MoveToTrash(new[] { F("stuck drag.txt") });
+        Report("same, with a drag that never ended", Until(() => !Shown("stuck drag.txt"), 5000));
+        d._oleFromDesktop = false;
+        File.Delete(F("outside.txt"));
+        Report("file deleted by another app", Until(() => !Shown("outside.txt"), 8000));
+        File.WriteAllText(F("new.txt"), "test");
+        Report("file made by another app", Until(() => Shown("new.txt"), 8000));
+        Report("the other file is still there", Shown("stays.txt") && d._presenters.Count == 2 ? 0 : -1);
+        d.Close();
+        File.WriteAllText(Path.Combine(dir, "desktop-probe.txt"), log.ToString());
+    }
+
     // ================================================================== items
+
+    /// <summary>Icons are being dragged. (With the mouse button up the drag is over, even if Windows hasn't said so.)</summary>
+    bool Dragging => (_moving || _oleFromDesktop) && (GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0);
+
+    // Windows doesn't always report changes (seen on Windows 10: a trashed file's icon stayed), so the desktop looks itself too
+    readonly DispatcherTimer _check = new() { Interval = TimeSpan.FromSeconds(3) };
+    readonly HashSet<string> _gone = new(StringComparer.OrdinalIgnoreCase);   // moved away by us: may still be listed for a moment
+    string _watched;
+    bool _checking;
+
+    void OnFilesDone(List<string> away) => Dispatcher.BeginInvoke(() =>
+    {
+        _gone.UnionWith(away);
+        _refresh.Stop();
+        if (Dragging) _refresh.Start(); else LoadItems(true);
+    });
+
+    static bool Exists(string p) => File.Exists(p) || Directory.Exists(p);
+
+    /// <summary>Every few seconds: is what we show still what is in the folders?</summary>
+    async void CheckFolders()
+    {
+        if (_checking || Dragging || _renaming != null) return;
+        _checking = true;
+        try
+        {
+            if (!Directory.Exists(UserDesktop)) return;   // (not reachable right now: keep the icons and their places)
+            if (_watched != UserDesktop + "|" + PublicDesktop) { SetupWatchers(); LoadItems(true); return; }   // (OneDrive moved the desktop)
+            var dirs = new[] { UserDesktop, PublicDesktop }.Distinct().ToList();
+            var gone = _gone.ToList();
+            bool hidden = Settings.Current.ShowHiddenFiles;
+            var now = await Task.Run(() =>
+            {
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var d in dirs)
+                    if (Directory.Exists(d))
+                        foreach (var fi in new DirectoryInfo(d).EnumerateFileSystemInfos())
+                            if (!fi.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase) && (hidden || (fi.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0 && !fi.Name.StartsWith("."))) set.Add(fi.FullName);
+                set.RemoveWhere(p => gone.Contains(p, StringComparer.OrdinalIgnoreCase) && !Exists(p));
+                return set;
+            });
+            string sig = string.Join("|", now.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+            bool differs = !now.SetEquals(_files.Select(f => f.FullPath));
+            if (differs && sig != _lastCheck && !Dragging && _renaming == null) LoadItems(true);
+            _lastCheck = differs ? sig : null;   // (one try per difference: a file we can't show must not redraw the desktop forever)
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        finally { _checking = false; }
+    }
+    string _lastCheck;
 
     void SetupWatchers()
     {
+        foreach (var old in _watchers) old.Dispose();
+        _watchers.Clear();
+        _watched = UserDesktop + "|" + PublicDesktop;
+        if (NoWatchersForTest) return;
         foreach (var dir in new[] { UserDesktop, PublicDesktop })
         {
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
@@ -204,6 +317,7 @@ public class DesktopWindow : Window
             {
                 foreach (var fi in new DirectoryInfo(dir).EnumerateFileSystemInfos())
                 {
+                    if (_gone.Contains(fi.FullName) && !Exists(fi.FullName)) continue;
                     var it = FileItem.FromInfo(fi);
                     if (!hidden && (it.IsHidden || fi.Name.StartsWith("."))) continue;
                     if (fi.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
@@ -212,6 +326,7 @@ public class DesktopWindow : Window
             }
             catch { }
         }
+        _gone.RemoveWhere(Exists);   // (put back, or never went away)
         list.Sort((a, b) => StrCmpLogicalW(a.Name, b.Name));
         _files.Clear();
         _files.AddRange(list);

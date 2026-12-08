@@ -54,6 +54,18 @@ public partial class App : Application
             return;
         }
 
+        // the desktop probe: icons come and go with their files even when Windows reports nothing
+        int deskProbe = Array.IndexOf(args, "--desktop-probe");
+        if (deskProbe >= 0 && deskProbe + 1 < e.Args.Length)
+        {
+            LogPath = Path.Combine(e.Args[deskProbe + 1], "probe.log");
+            DispatcherUnhandledException += (_, ev) => { Log("desktop probe: " + ev.Exception); ev.Handled = true; };
+            try { MacShell.Shell.DesktopWindow.Probe(e.Args[deskProbe + 1]); }
+            catch (Exception ex) { Log("desktop probe: " + ex); }
+            Shutdown();
+            return;
+        }
+
         // the bars probe: the menu bar and the Dock on made-up displays (off-screen) whose scale isn't the windows' own
         int barsProbe = Array.IndexOf(args, "--bars-probe");
         if (barsProbe >= 0 && barsProbe + 1 < e.Args.Length)

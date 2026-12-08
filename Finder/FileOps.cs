@@ -12,6 +12,9 @@ public static class FileOps
 {
     static string Multi(IEnumerable<string> paths) => string.Join("\0", paths) + "\0\0";
 
+    /// <summary>After copying, moving or trashing, with the items that were moved away. May come from any thread.</summary>
+    public static event Action<List<string>> Done;
+
     static bool Shell(uint func, IEnumerable<string> from, string to, ushort flags)
     {
         var op = new SHFILEOPSTRUCT
@@ -23,6 +26,8 @@ public static class FileOps
             fFlags = flags,
         };
         int r = SHFileOperation(ref op);
+        // (whatever Windows reports, or doesn't: look again now)
+        try { Done?.Invoke(func is FO_DELETE or FO_MOVE ? from.ToList() : new List<string>()); } catch (Exception ex) { App.Log("after a file operation: " + ex.Message); }
         return r == 0 && !op.fAnyOperationsAborted;
     }
 
